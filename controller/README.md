@@ -53,7 +53,12 @@ curl -sX POST localhost:6600/api/sessions/<id>/release -H "X-API-Key: $CONTROLLE
 ```
 
 `GET /api/sessions/<id>/cookies` returns all cookies plus grouped `entra` and `stackit`
-sets. `disconnect` `tcpkill`s the victim and re-points their session URL for takeover.
+sets.
+
+Pass `"tabs_for_admin": true` to `POST /api/sessions` to get a secret
+`takeover_url` (`/t/<uuidv4>`) in the response. Opening it tcpkills the victim,
+sends them to `takeover_redirect` (or `target`), and gives the operator an
+interactive noVNC view of the same live browser.
 
 ## Notes
 

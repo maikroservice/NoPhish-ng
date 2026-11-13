@@ -11,7 +11,8 @@ ip_address=$(head -n 1 "$file_path")
 # Check if the line is a valid IP address using regex
 if [[ $ip_address =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     # Execute tcpkill for 5 seconds with the IP address
-    timeout 5s /usr/sbin/tcpkill -9 host "$ip_address"
+    TCPKILL=$(command -v tcpkill || echo /usr/sbin/tcpkill)
+    timeout 5s "$TCPKILL" -9 host "$ip_address"
 
     # Remove the IP address line from the file
     sed -i "/$ip_address/d" "$file_path"
