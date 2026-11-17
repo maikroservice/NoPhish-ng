@@ -560,8 +560,12 @@ def _write_user_js(name):
         'user_pref("dom.ipc.processCount.webIsolated", 1);\n'
         # the JIT is the main source of content-process crashes under emulation
         'user_pref("javascript.options.ion", false);\n'
-        'user_pref("javascript.options.baselinejit", false);\n'
+        'user_pref("javascript.options.baselinejit", true);\n'
         'user_pref("javascript.options.native_regexp", false);\n'
+        # qemu emulation raises SIGILL on some JIT/WASM output; turn it all off
+        'user_pref("javascript.options.wasm", false);\n'
+        'user_pref("javascript.options.wasm_baselinejit", false);\n'
+        'user_pref("javascript.options.wasm_optimizingjit", false);\n'
         'user_pref("browser.tabs.crashReporting.sendReport", false);\n'
         'user_pref("dom.ipc.processPrelaunch.enabled", false);\n'
         'user_pref("browser.tabs.remote.warmup.enabled", false);\n'
@@ -569,6 +573,8 @@ def _write_user_js(name):
         'user_pref("layers.acceleration.disabled", true);\n'
         'user_pref("webgl.disabled", true);\n'
         'user_pref("media.hardware-video-decoding.enabled", false);\n'
+        # Microsoft's silent SSO needs third-party cookies in its hidden frame
+        'user_pref("network.cookie.cookieBehavior", 0);\n'
         'user_pref("browser.sessionstore.resume_from_crash", false);\n'
         # kiosk keeps every tab in the background; freezing them makes BiDi
         # evaluates return undefined and stops the landing from polling
@@ -583,86 +589,9 @@ def _write_user_js(name):
     docker("cp", tmp, f"{name}:/tmp/user.js")
     os.unlink(tmp)
 
-    user_css = '''@-moz-document domain("login.microsoftonline.com"), domain("login.live.com"), domain("login.microsoft.com") {
-  html, body, :host, .outer, .inner, #lightbox, #background, .background,
-  .ext-background, [class*="background-"] {
-    background: #fff !important; background-image: none !important;
-    color: #1b1b1b !important;
-  }
-  html, body, :host, body *, :host * {
-    color: #1b1b1b !important; -webkit-text-fill-color: #1b1b1b !important;
-    caret-color: #1b1b1b !important;
-  }
-  body *, :host * { background-image: none !important; }
-  /* nesting two shadow levels deep means many nodes carry their own dark
-     theme background; force the surface, buttons are restored below */
-  :host *, fast-card, fast-text-field, fast-text-field *, fast-button,
-  fast-button *, [class*="-field"], [class*="-field"] * {
-    background-color: #fff !important; color: #1b1b1b !important;
-    -webkit-text-fill-color: #1b1b1b !important;
-  }
-  fast-button, :host fast-button {
-    background-color: #0067b8 !important; border-color: #0067b8 !important;
-    color: #fff !important; -webkit-text-fill-color: #fff !important;
-  }
-  fast-button[appearance="outline"], fast-button[appearance="neutral"],
-  fast-button[appearance="lightweight"], :host fast-button[appearance="outline"] {
-    background-color: #fff !important; border-color: #8a8886 !important;
-    color: #1b1b1b !important; -webkit-text-fill-color: #1b1b1b !important;
-  }
-  input, textarea, select, :host input {
-    background: #fff !important; color: #1b1b1b !important;
-    -webkit-text-fill-color: #1b1b1b !important; border-color: #8a8886 !important;
-  }
-  input:-moz-autofill, input:-moz-autofill-preview {
-    color: #1b1b1b !important; -webkit-text-fill-color: #1b1b1b !important;
-  }
-  input::placeholder, ::placeholder { color: #605e5c !important; opacity: 1 !important; }
-  #idSIButton9, input[type=submit], button[type=submit], :host button[type=submit] {
-    background: #0067b8 !important; border-color: #0067b8 !important;
-    color: #fff !important; -webkit-text-fill-color: #fff !important;
-  }
-  a, :host a { color: #0067b8 !important; }
-  .alert-error, #usernameError, #passwordError, .error-text { color: #a80000 !important; }
-  /* Microsoft slides each step in with an animation that can stay stuck at
-     opacity 0 (the form then looks "white on white"); pin it visible */
-  .pagination-view, .animate, [class*="animate"], .slide-in, .slid {
-    opacity: 1 !important; animation: none !important; transform: none !important;
-  }
-  /* explicit ids used by the password / MFA steps, in case the generic
-     rules lose to a tenant theme */
-  #passwordInput, #PasswordInput, #i0118, input[name="passwd"],
-  input[type=password] {
-    color: #1b1b1b !important; -webkit-text-fill-color: #1b1b1b !important;
-    background: #fff !important; border-color: #8a8886 !important;
-  }
-  #idSIButton9, #idBtn_Continue, #idSubmit_SAOTCC_Continue,
-  #idSubmit_SAOTCS_Continue, #idBtn_Next {
-    background: #0067b8 !important; border-color: #0067b8 !important;
-    color: #fff !important; -webkit-text-fill-color: #fff !important;
-  }
-  #idBtn_Back, #idBtn_Cancel, .btn-secondary, .secondary {
-    background: #fff !important; border-color: #8a8886 !important;
-    color: #1b1b1b !important; -webkit-text-fill-color: #1b1b1b !important;
-  }
-  #idRichContext_DisplaySign, .display-sign, #idDiv_SAOTCC_Description,
-  #idDiv_SAOTCS_Description, .text-title, .table, .table-row, .tile,
-  .phoneNumber, .proof-list, #idDiv_SAOTCS_Proofs {
-    color: #1b1b1b !important; -webkit-text-fill-color: #1b1b1b !important;
-  }
-  /* dark-branded tenants ship white logos: keep them visible on white */
-  #tenantLogo, [id*="tenantLogo" i], [class*="tenant-logo" i],
-  [class*="companyLogo" i], [class*="brandLogo" i],
-  :host #tenantLogo, :host [id*="tenantLogo" i] {
-    filter: invert(1) hue-rotate(180deg) !important;
-    background: transparent !important;
-  }
-}
-@-moz-document domain("accounts.stackit.cloud") {
-  html, body, :host { background: #fbfdfe !important; color: #203446 !important; }
-  input, textarea, select { background: #fff !important; color: #203446 !important; }
-}
-'''
+    # The pages render correctly on their own once the light colour scheme is
+    # forced (see the prefs above); keep this for future, targeted fixes only.
+    user_css = ""
     fd, css_tmp = tempfile.mkstemp()
     with os.fdopen(fd, "w") as f:
         f.write(user_css)
@@ -1856,6 +1785,33 @@ def release_session(session_id):
         _save_state(state)
         log(f"session {session_id} released")
         return jsonify({"status": "released", "session_id": session_id})
+
+
+@app.route("/api/sessions/prune", methods=["POST"])
+@require_api_key
+def prune_sessions():
+    """Remove sessions (and their containers) by lure id, whatever their state."""
+    ids = set((request.get_json(silent=True) or {}).get("lure_ids") or [])
+    if not ids:
+        return jsonify({"pruned": 0})
+    with _lock:
+        state = _load_state()
+        gone = [sid for sid, s in state["sessions"].items() if s.get("lure_id") in ids]
+        for sid in gone:
+            s = state["sessions"][sid]
+            docker("rm", "-f", s["name"], check=False)
+            try:
+                _remove_session_routing(s["slug"])
+            except Exception:
+                pass
+            _cache_drop(sid)
+            state["sessions"].pop(sid, None)
+            _started.pop(s["name"], None)
+            _last_live.pop(s["name"], None)
+        if gone:
+            _save_state(state)
+    log(f"pruned {len(gone)} session(s) for {len(ids)} lure id(s)")
+    return jsonify({"pruned": len(gone)})
 
 
 def _public_session(s):

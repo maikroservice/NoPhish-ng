@@ -34,9 +34,14 @@ RELEVANT = ("stackit", "microsoft", "office", "live.com", "172.31.")
 EAGER_HOSTS = ("login.microsoftonline.com", "login.microsoft.com",
                "login.live.com", "accounts.stackit.cloud")
 TRIGGER_KEYS = {"stackit": ("stackit.portal.access_token", "access.key")}
+# a finished Microsoft login redirects to the app; the auth cookies are
+# httpOnly, so completion is detected by landing on one of these hosts
+POST_LOGIN_HOSTS = ("office.com", "office365.com", "office.net",
+                    "microsoft365.com", "cloud.microsoft")
 # Runs in every document before page scripts. Storage writes are mirrored to
 # the console so a fast popup that closes right after setItem() still gets
 # snapshotted while the value exists.
+INJECT_CSS = __CSS__
 HOOK_JS = """
 () => {
   if (window.__cfHook) return;
@@ -75,6 +80,8 @@ _events_lock = threading.Lock()
 _q = []              # BiDi lifecycle events waiting to be handled
 _q_lock = threading.Lock()
 _fails = 0
+_crash_reload = {}   # context id -> last crash reload
+_sso_wait = {}       # context id -> (url, first_seen, reloads)
 
 
 def _log(msg):
@@ -83,6 +90,57 @@ def _log(msg):
             f.write(f"{time.time()} {msg}\n")
     except Exception:
         pass
+
+
+def _note_empty_eval():
+    """An evaluate that yields nothing means the realm is not usable.
+
+    Count it like a timeout and recycle the browser when it persists.
+    """
+    global _eval_empty
+    _eval_empty += 1
+    if _eval_empty >= 4:
+        _eval_empty = 0
+        _log("evaluate returned nothing repeatedly, restarting browser")
+        threading.Thread(target=_hard_recover, daemon=True).start()
+
+
+def _reload_crashed(ctx):
+    """A crashed tab keeps its URL; reload it instead of restarting the browser."""
+    now = time.time()
+    if now - _crash_reload.get(ctx, 0) < 20:
+        return
+    _crash_reload[ctx] = now
+    _log(f"crash reload {ctx}")
+    try:
+        run("browsingContext.reload", {"context": ctx, "wait": "none"}, timeout=10)
+    except Exception as e:
+        _log(f"crash reload failed: {e!r}")
+
+
+def _check_sso_hang(ctx, data):
+    """Microsoft's silent SSO can sit on "Trying to sign you in" forever.
+
+    Reload the tab a couple of times; the retry usually renders the form.
+    """
+    body = (data.get("body") or "").lower()
+    if "trying to sign you in" not in body:
+        _sso_wait.pop(ctx, None)
+        return
+    url = data.get("url", "")
+    now = time.time()
+    state = _sso_wait.get(ctx)
+    if not state or state[0] != url:
+        _sso_wait[ctx] = (url, now, 0)
+        return
+    if now - state[1] < 15 or state[2] >= 4:
+        return
+    _sso_wait[ctx] = (url, now, state[2] + 1)
+    _log(f"sso hang, reload #{state[2] + 1}")
+    try:
+        run("browsingContext.reload", {"context": ctx, "wait": "none"}, timeout=10)
+    except Exception as e:
+        _log(f"sso reload failed: {e!r}")
 
 
 def _reset():
@@ -139,6 +197,7 @@ def _snapshot(ctx):
                 "expression": "(function(){function d(s){var o={};for(var i=0;i<s.length;i++){"
                               "var k=s.key(i);o[k]=s.getItem(k);}return o;}"
                               "return JSON.stringify({url:location.href,title:document.title,"
+                              "body:(document.body?document.body.innerText:'').slice(0,48),"
                               "ls:d(localStorage),ss:d(sessionStorage)});})()",
                 "target": {"context": ctx}, "awaitPromise": False}, timeout=5)
             v = ((r.get("result") or {}).get("result") or {}).get("value")
@@ -152,8 +211,13 @@ def _snapshot(ctx):
         host = data["url"].split("://", 1)[-1].split("/", 1)[0]
         if not any(x in host for x in RELEVANT):
             return
-        if "crash" in (data.get("title") or "").lower():
+        crashed = ("crash" in (data.get("title") or "").lower()
+                   or "tab just crashed" in (data.get("body") or "").lower())
+        if crashed:
+            _log(f"crashed tab {host}")
             _reload_crashed(ctx)
+        else:
+            _check_sso_hang(ctx, data)
         if data["url"].startswith("http"):
             try:
                 open(TARGET_FILE, "w").write(data["url"])
@@ -165,6 +229,9 @@ def _snapshot(ctx):
             ent["ls"].update(data.get("ls") or {})
             ent["ss"].update(data.get("ss") or {})
             ent["ts"] = time.time()
+        if any(x in host for x in POST_LOGIN_HOSTS) and (ctx, "entra:url") not in _pushed:
+            _pushed.add((ctx, "entra:url"))
+            _emit(ctx, "entra", ["url"], data["url"])
         for group, keys in TRIGGER_KEYS.items():
             for k in keys:
                 for store in ("ss", "ls"):
@@ -630,7 +697,7 @@ def _inject(ctx, host):
     document-level stylesheet never reaches their shadow DOM, which is why the
     password step stayed white-on-white.
     """
-    if not any(x in host for x in EAGER_HOSTS):
+    if not INJECT_CSS or not any(x in host for x in EAGER_HOSTS):
         return
     js = (
         "(function(){"
